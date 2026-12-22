@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ASCII Eye</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #040708;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="eyeCanvas"></canvas>
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.getElementById("eyeCanvas");
+      const ctx = canvas.getContext("2d");
+
+      const FONT = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+      const RAMP = " .:-=+*#%@8";
+      const GLYPHS = "0123456789ABCDEF{}[]()<>/\\|+-*=!~^#%&@";
+
+      const mouse = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5, active: false };
+      let W = 0, H = 0, dpr = 1;
+      let blink = 0, blinkPhase = 0, nextBlink = 2.8;
+
+      const bloom = document.createElement("canvas");
+      const bctx = bloom.getContext("2d");
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        W = window.innerWidth;
+        H = window.innerHeight;
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (!mouse.active) {
+          mouse.x = mouse.tx = W * 0.5;
+          mouse.y = mouse.ty = H * 0.5;
+        }
+      }
+
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const hash = (x, y, s = 0) => {
+        const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123;
+        return n - Math.floor(n);
+      };
+
+      function colorFromStops(t, stops) {
+        t = clamp(t, 0, 1);
+        for (let i = 0; i < stops.length - 1; i++) {
+          const a = stops[i], b = stops[i + 1];
+          if (t >= a.p && t <= b.p) {
+            const k = (t - a.p) / (b.p - a.p || 1);
+            return [
+              lerp(a.c[0], b.c[0], k) | 0,
+              lerp(a.c[1], b.c[1], k) | 0,
+              lerp(a.c[2], b.c[2], k) | 0
+            ];
+          }
+        }
+        return stops[stops.length - 1].c;
+      }
+
+      const IRIS_STOPS = [
+        { p: 0.00, c: [110, 235, 255] }, // bright cyan near pupil
+        { p: 0.35, c: [255, 215, 90]  }, // warm gold ring
+        { p: 0.70, c: [45, 195, 165]  }, // teal/emerald mid-iris
+        { p: 1.00, c: [35, 115, 145]  }  // deep slate-blue edge
+      ];
+
+      function updateBlink(dt) {
+        nextBlink -= dt;
+        if (nextBlink <= 0 && blinkPhase === 0) {
+          blinkPhase = 1;
+          nextBlink = 3.2 + Math.random() * 4.2;
+        }
+        if (blinkPhase === 1) {
+          blink += dt * 7.5;
+          if (blink >= 1) { blink = 1; blinkPhase = 2; }
+        } else if (blinkPhase === 2) {
+          blink -= dt * 5.2;
+          if (blink <= 0) { blink = 0; blinkPhase = 0; }
+        }
+      }
+
+      function render(now) {
+        requestAnimationFrame(render);
+        const t = now * 0.001;
+        updateBlink(1 / 60);
+
+        mouse.x = lerp(mouse.x, mouse.tx, 0.08);
+        mouse.y = lerp(mouse.y, mouse.ty, 0.08);
+
+        const cx = W * 0.5;
+        const cy = H * 0.5;
+        const eyeW = Math.min(W * 0.42, H * 0.56);
+        const eyeH = eyeW * 0.44 * (1 - blink * 0.92);
+
+        const gazeX = clamp((mouse.x - cx) / (W * 0.35), -1, 1);
+        const gazeY = clamp((mouse.y - cy) / (H * 0.35), -1, 1);
+
+        const irisX = cx + gazeX * eyeW * 0.14;
+        const irisY = cy + gazeY * eyeH * 0.18;
+        const irisR = Math.min(eyeW * 0.34, Math.max(eyeH * 0.88, 24));
+        const pupilR = irisR * (0.34 + 0.04 * Math.sin(t * 1.4));
+
+        // Base dark background
+        ctx.fillStyle = "#040708";
+        ctx.fillRect(0, 0, W, H);
+
+        // Subtle side code columns like the reference
+        const sideCols = Math.floor(W / 92);
+        ctx.font = `11px ${FONT}`;
+        ctx.textBaseline = "top";
+        for (let side = 0; side < 2; side++) {
+          const baseX = side === 0 ? 12 : W - 120;
+          for (let r = 0; r < Math.floor(H / 16); r++) {
+            const h = hash(side, r, Math.floor(t * 1.5));
+            if (h < 0.35) continue;
+            ctx.fillStyle = `rgba(90, 145, 155, ${0.08 + h * 0.18})`;
+            const token = `${(r * 17 + side * 7) & 255} ${GLYPHS[(r + side * 5) % GLYPHS.length]} ${(h * 999) | 0}`;
+            ctx.fillText(token, baseX, r * 16);
+          }
+        }
+
+        // Main ASCII grid
+        const cellH = clamp(Math.min(W, H) / 72, 9, 14);
+        const cellW = cellH * 0.62;
+        const cols = Math.ceil(W / cellW);
+        const rows = Math.ceil(H / cellH);
+
+        ctx.font = `600 ${cellH * 0.96}px ${FONT}`;
+        ctx.textBaseline = "top";
+
+        for (let r = 0; r < rows; r++) {
+          const y = r * cellH + cellH * 0.5;
+          const ny = (y - cy) / (eyeH || 1);
+
+          for (let c = 0; c < cols; c++) {
+            const x = c * cellW + cellW * 0.5;
+            const nx = (x - cx) / (eyeW || 1);
+
+            // Almond-shaped eye contour
+            const lidCurve = Math.pow(Math.abs(nx), 1.65);
+            const eyeDist = Math.hypot(nx, ny / Math.max(0.16, 1 - lidCurve * 0.72));
+
+            const dxI = x - irisX;
+            const dyI = y - irisY;
+            const distI = Math.hypot(dxI, dyI);
+            const angleI = Math.atan2(dyI, dxI);
+
+            // Radial fiber modulation
+            const fiber =
+              0.5 +
+              0.25 * Math.sin(angleI * 28 + t * 0.4) +
+              0.15 * Math.cos(angleI * 61 - t * 0.25) +
+              0.10 * hash(c, r, 3);
+
+            // Outer scan/contour rings around the eye
+            const outerRing = Math.abs(eyeDist - 1.15);
+            const isOuterContour = eyeDist > 0.98 && eyeDist < 1.65 && hash(c, r, 1) > 0.45;
+
+            if (eyeDist <= 1.02) {
+              if (distI < pupilR * 0.92) {
+                // Pupil core: mostly void with occasional glitch sparks
+                const spark = hash(c, r, Math.floor(t * 12));
+                if (spark > 0.992) {
+                  ctx.fillStyle = "rgba(180, 245, 255, 0.75)";
+                  ctx.fillText(GLYPHS[(c + r) % GLYPHS.length], x - cellW * 0.5, y - cellH * 0.5);
+                }
+                continue;
+              }
+
+              if (distI <= irisR * 1.08) {
+                // Iris fibers
+                const radialT = clamp((distI - pupilR) / (irisR - pupilR), 0, 1);
+                const ray = Math.pow(clamp(Math.sin(angleI * 36 + fiber * 4.5) * 0.5 + 0.5, 0, 1), 1.4);
+                const [rr, gg, bb] = colorFromStops(clamp(radialT * 0.78 + (1 - ray) * 0.22, 0, 1), IRIS_STOPS);
+
+                const shimmer = 0.72 + 0.28 * Math.sin(t * 2.2 + angleI * 6 + distI * 0.05);
+                const alpha = clamp((0.45 + ray * 0.55) * shimmer * (1 - blink * 0.85), 0.12, 1);
+
+                const idx = clamp(Math.floor((radialT * 0.4 + ray * 0.6) * (RAMP.length - 1)), 1, RAMP.length - 1);
+                const ch = (ray > 0.72 && hash(c, r, 2) > 0.45)
+                  ? (angleI % 0.4 < 0.2 ? "#" : "8")
+                  : RAMP[idx];
+
+                ctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha.toFixed(3)})`;
+                ctx.fillText(ch, x - cellW * 0.5, y - cellH * 0.5);
+              } else {
+                // Sclera (whites of the eye) with subtle code texture
+                const edgeFade = clamp(1 - Math.abs(ny) * 0.85, 0.15, 1);
+                const n = hash(c, r, Math.floor(t * 2));
+                const ch = n > 0.82 ? "+" : n > 0.62 ? ":" : n > 0.4 ? "." : " ";
+                if (ch !== " ") {
+                  ctx.fillStyle = `rgba(145, 205, 210, ${(0.18 * edgeFade * (1 - blink * 0.7)).toFixed(3)})`;
+                  ctx.fillText(ch, x - cellW * 0.5, y - cellH * 0.5);
+                }
+              }
+            } else if (isOuterContour) {
+              const fade = clamp(1 - (outerRing / 0.55), 0, 1);
+              const n = hash(c, r, 9);
+              const ch = n > 0.7 ? "=" : n > 0.45 ? "-" : n > 0.2 ? "." : ",";
+              ctx.fillStyle = `rgba(120, 185, 175, ${(fade * 0.34).toFixed(3)})`;
+              ctx.fillText(ch, x - cellW * 0.5, y - cellH * 0.5);
+            }
+          }
+        }
+
+        // Curved ASCII eyelashes radiating from upper & lower lids
+        ctx.save();
+        ctx.lineCap = "round";
+        const lashCount = 26;
+        for (let i = 0; i < lashCount; i++) {
+          const u = (i / (lashCount - 1)) * 2 - 1; // -1..1
+          const lx = cx + u * eyeW * 0.94;
+          const arch = 1 - Math.pow(Math.abs(u), 1.65);
+          const upperY = cy - eyeH * (0.28 + 0.72 * arch);
+          const lowerY = cy + eyeH * (0.28 + 0.72 * arch);
+
+          // Upper lash
+          const lenU = (18 + 34 * arch) * (0.75 + 0.35 * hash(i, 1)) * (1 - blink * 0.55);
+          const curveU = u * 28 + Math.sin(t * 1.4 + i) * 3;
+          ctx.strokeStyle = i % 3 === 0 ? "rgba(110, 235, 220, 0.35)" : "rgba(235, 215, 130, 0.28)";
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(lx, upperY);
+          ctx.quadraticCurveTo(lx + curveU * 0.6, upperY - lenU * 0.7, lx + curveU, upperY - lenU);
+          ctx.stroke();
+
+          // Lower lash (shorter)
+          if (Math.abs(u) < 0.85) {
+            const lenL = (10 + 18 * arch) * (0.7 + 0.3 * hash(i, 2)) * (1 - blink * 0.55);
+            const curveL = u * 18 + Math.cos(t * 1.2 + i) * 2;
+            ctx.strokeStyle = "rgba(130, 195, 200, 0.22)";
+            ctx.beginPath();
+            ctx.moveTo(lx, lowerY);
+            ctx.quadraticCurveTo(lx + curveL * 0.6, lowerY + lenL * 0.7, lx + curveL, lowerY + lenL);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+
+        // Subtle bloom pass
+        const bw = Math.max(1, Math.floor(W / 3));
+        const bh = Math.max(1, Math.floor(H / 3));
+        if (bloom.width !== bw || bloom.height !== bh) {
+          bloom.width = bw;
+          bloom.height = bh;
+        }
+        bctx.clearRect(0, 0, bw, bh);
+        bctx.drawImage(canvas, 0, 0, bw, bh);
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        ctx.globalAlpha = 0.28;
+        ctx.filter = "blur(6px)";
+        ctx.drawImage(bloom, 0, 0, W, H);
+        ctx.restore();
+
+        // Edge vignette
+        const vig = ctx.createRadialGradient(cx, cy, Math.min(W, H) * 0.25, cx, cy, Math.max(W, H) * 0.72);
+        vig.addColorStop(0, "rgba(0,0,0,0)");
+        vig.addColorStop(1, "rgba(2,4,6,0.72)");
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      window.addEventListener("resize", resize);
+      window.addEventListener("pointermove", (e) => {
+        mouse.tx = e.clientX;
+        mouse.ty = e.clientY;
+        mouse.active = true;
+      });
+      window.addEventListener("pointerleave", () => { mouse.active = false; });
+
+      resize();
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
